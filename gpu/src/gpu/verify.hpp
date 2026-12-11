@@ -1,4 +1,4 @@
- // Volume dimensions and memory layout shared by the WebGPU modules.
+// Volume dimensions and memory layout shared by the WebGPU modules.
 #pragma once
 
 #include <cstdint>

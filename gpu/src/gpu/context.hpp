@@ -37,6 +37,7 @@ public:
     const std::vector<std::string>& errors() const;
 
     WGPUInstance instance() const;
+    WGPUAdapter adapter() const;  // borrowed, for querying presentation surface capabilities
     WGPUDevice device() const;
     WGPUQueue queue() const;
 

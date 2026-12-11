@@ -16,6 +16,16 @@ if(NOT TARGET webgpu)
     FetchContent_MakeAvailable(webgpu)
 endif()
 
+if(NOT TARGET glm::glm)
+    include(FetchContent)
+    FetchContent_Declare(glm
+        GIT_REPOSITORY https://github.com/g-truc/glm.git
+        GIT_TAG 1.0.3
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(glm)
+endif()
+
 add_library(ff_gpu STATIC
     src/gpu/buffer.cpp
     src/gpu/compute.cpp
@@ -25,4 +35,4 @@ add_library(ff_gpu STATIC
 target_compile_features(ff_gpu PUBLIC cxx_std_20)
 set_target_properties(ff_gpu PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(ff_gpu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(ff_gpu PUBLIC webgpu)
+target_link_libraries(ff_gpu PUBLIC webgpu glm::glm)

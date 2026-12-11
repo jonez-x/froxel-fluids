@@ -75,7 +75,7 @@ void onUncapturedError(WGPUDevice const*, WGPUErrorType, WGPUStringView message,
 }
 
 void onDeviceLost(WGPUDevice const*, WGPUDeviceLostReason reason, WGPUStringView message, void* ud1, void*) {
-    // Destroying the device at shutdown is a normal lost event;  only record real losses.
+    // Destroying the device at shutdown is a normal "lost" event; only record real losses.
     if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_InstanceDropped) return;
     static_cast<std::vector<std::string>*>(ud1)->push_back("device lost: " + str(message));
 }
@@ -149,6 +149,7 @@ const AdapterInfo& GpuContext::info() const { return impl_->info; }
 bool GpuContext::hasTimestamps() const { return impl_->timestamps; }
 const std::vector<std::string>& GpuContext::errors() const { return impl_->errors; }
 WGPUInstance GpuContext::instance() const { return impl_->instance.get(); }
+WGPUAdapter GpuContext::adapter() const { return impl_->adapter.get(); }
 WGPUDevice GpuContext::device() const { return impl_->device.get(); }
 WGPUQueue GpuContext::queue() const { return impl_->queue.get(); }
 
@@ -159,4 +160,4 @@ void GpuContext::waitUntil(const std::function<bool()>& done) const {
     }
 }
 
-}  // namespace   ff::gpu
+}  // namespace ff::gpu
