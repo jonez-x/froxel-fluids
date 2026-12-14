@@ -100,7 +100,7 @@ struct SurfaceOutput final : FrameOutput {
         frameView.reset();
         frameTexture.reset();
         if (status != WGPUStatus_Success) throw std::runtime_error("Could not present the current surface texture");
-        
+
         if (previousSubmission) wgpuDevicePoll(ctx.device(), true, &previousSubmission);
         previousSubmission = submission;
     }

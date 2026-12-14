@@ -1,6 +1,21 @@
-
-
-#include "detail_density.hpp"
+// froxel_app: the integrated pipeline, one fixed time step per frame, two scripted cameras.
+//
+//   1. World step      GPU Stable Fluids on a MAC grid (world_solver, ff_world_solver), once per frame
+//   per camera:
+//   2. Sampling        world density and velocity at the froxel centers (FroxelWorldSampler)
+//   3. Turbulence      procedural detail velocity per froxel, driven by the solver's |curl u|
+//                      (turbulence_synthesis, ff_detail_gpu)
+//   4. Transport       detail layer D carried from the previous frustum along world + detail velocity
+//                      (detail_transport, ff_transport_gpu)
+//   5. Compose         fine density = max(world density + D, 0)
+//   6. Ray march       froxel renderer (froxel_render, ff_render)
+//
+// Every camera is rendered twice: "world" (step 2 density only) and "hybrid" (step 5), so the effect
+// of the detail layer is visible side by side.
+//
+// Output in --out DIR: cam<A|B>_<world|hybrid>_f<frame>.png every --png-every frames and
+// froxel_app_summary.txt (GPU time per stage, detail statistics).
+#include "compose.hpp"
 #include "scene.hpp"
 
 #include "camera/history.hpp"
@@ -28,6 +43,14 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <io.h>
+#define isatty _isatty
+#define fileno _fileno
+#else
+#include <unistd.h>
+#endif
 
 using namespace ff;
 
@@ -93,7 +116,7 @@ bool parse(int argc, char** argv, Options& o) {
     return true;
 }
 
-//Everything for one camera.
+// Everything that belongs to one camera.
 struct CameraState {
     camera::Camera (*path)(float);
     std::string name;
@@ -157,8 +180,11 @@ int main(int argc, char** argv) {
     turbulence.useVorticity(solver.volumes().vorticity);
 
     world::FroxelWorldSampler sampler(*ctx);
-    app::DetailDensity density(*ctx);
+    transport::GpuTransport transport(*ctx);
     render::FroxelRenderer renderer(*ctx);
+    const gpu::ComputeProgram compose(*ctx, "compose", app::composeWgsl,
+                                      {gpu::BindingKind::Texture3D, gpu::BindingKind::Texture3D,
+                                       gpu::BindingKind::StorageTexture3D});
 
     const camera::FroxelGrid grid = o.froxels;
     std::vector<std::unique_ptr<CameraState>> cams;
@@ -183,15 +209,26 @@ int main(int argc, char** argv) {
             const camera::Camera cam = cs->path(t);
             cs->history.advance(cam, grid);
 
-            //world fields at the froxel centers, detail velocity
+            // 2. world fields at the froxel centers, 3. detail velocity
             sampler.dispatch(*ctx, solver.volumes(), cam, cs->fields, &timer);
             cs->detail.synthesize(turbulence, cam, &timer);
 
             gpu::submit(*ctx, "camera " + cs->name, [&](WGPUCommandEncoder enc) {
-                density.encode(*ctx, enc, cs->history, o.transport, cs->fields, cs->detail,
-                               cs->detailPrevious, cs->detailCurrent, cs->fine, &timer);
+                // 4. transport of the detail layer from the previous frustum
+                transport::GpuFroxelFields fields;
+                for (int a = 0; a < 3; ++a) fields.velocity[a] = &cs->fields.velocity[a];
+                fields.worldDensity = &cs->fields.density;
+                fields.detailVelocity = &cs->detail.buffer();
+                transport.encode(*ctx, enc, cs->history, o.transport, fields, cs->detailPrevious, cs->detailCurrent,
+                                 &timer);
 
-                //ray march
+                // 5. compose
+                const gpu::Binding bindings[] = {gpu::Binding::of(cs->fields.density.view()),
+                                                 gpu::Binding::of(cs->detailCurrent.view()),
+                                                 gpu::Binding::of(cs->fine.view())};
+                compose.encode(*ctx, enc, bindings, gpu::workgroups(cs->fine.size()), &timer);
+
+                // 6. ray march: world only and hybrid
                 renderer.encode(*ctx, enc, cam, grid, cs->fields.density, cs->worldImage, {}, &timer);
                 renderer.encode(*ctx, enc, cam, grid, cs->fine, cs->hybridImage, {}, &timer);
             });
@@ -224,7 +261,7 @@ int main(int argc, char** argv) {
             }
         }
         if (last) {
-            //after swap, detailPrevious holds this frames detaillayer
+            // after the swap, detailPrevious holds this frame's detail layer
             const std::vector<float> d = cams[0]->detailPrevious.readBack(*ctx);
             double sum = 0.0;
             for (float v : d) {
@@ -264,6 +301,11 @@ int main(int argc, char** argv) {
     if (FILE* s = std::fopen((base + "froxel_app_summary.txt").c_str(), "w")) {
         std::fputs(text.c_str(), s);
         std::fclose(s);
+    }
+    // Started in a console window (e.g. by double click): keep it open until Enter is pressed.
+    if (isatty(fileno(stdin))) {
+        std::printf("\nPress Enter to close.\n");
+        std::getchar();
     }
     return 0;
 }
