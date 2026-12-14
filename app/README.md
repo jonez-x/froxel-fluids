@@ -18,3 +18,15 @@ Each camera is rendered twice, `world` (step 2 only) and `hybrid` (step 5), so t
 
 Output: `cam<A|B>_<world|hybrid>_f<frame>.png` and `froxel_app_summary.txt`. Options: `--help`.
 GPU times per stage need the timestamp period, see `FF_GPU_TIMESTAMP_PERIOD_NS` in `../gpu/README.md`.
+
+## Viewer
+
+`froxel_viewer` shows the same pipeline for one camera in a window (raylib):
+
+```
+./build/app/froxel_viewer
+```
+
+The simulation starts with the Start button; the window closes only with its close button.
+Drag with the left mouse button to orbit, mouse wheel to zoom, `H` toggles hybrid / world only,
+`Space` pauses the simulation.
