@@ -9,7 +9,7 @@ namespace ff::gpu {
 inline constexpr unsigned maxSolids = 8;
 
 struct Solid {
-    enum Kind : unsigned { Sphere = 0, Box = 1, Ellipsoid = 2 };
+    enum Kind : unsigned { Sphere = 0, Box = 1, Ellipsoid = 2, InverseSphere = 3 };
 
     glm::vec3 center{0.0f};
     float kind = float(Box);
@@ -24,6 +24,14 @@ struct Solid {
         s.kind = float(Sphere);
         s.halfExtent = {radius, radius, radius};
         s.albedo = albedo;
+        return s;
+    }
+    // Solid everywhere outside the sphere: a closed spherical container.
+    static Solid inverseSphere(glm::vec3 center, float radius) {
+        Solid s;
+        s.center = center;
+        s.kind = float(InverseSphere);
+        s.halfExtent = {radius, radius, radius};
         return s;
     }
     static Solid ellipsoid(glm::vec3 center, glm::vec3 radii, glm::vec3 velocity = {0, 0, 0}, float albedo = 0.5f) {
@@ -50,13 +58,14 @@ static_assert(sizeof(Solid) == 48, "Solid must match the 3 x vec4 layout in soli
 
 inline constexpr std::string_view solidsWgsl = R"WGSL(
 struct Solid {
-  a: vec4<f32>,   // xyz center, w kind (0 sphere, 1 box, 2 ellipsoid)
+  a: vec4<f32>,   // xyz center, w kind (0 sphere, 1 box, 2 ellipsoid, 3 inverse sphere)
   b: vec4<f32>,   // xyz half extents (sphere: x radius), w corner rounding
   c: vec4<f32>,   // xyz wall velocity, w albedo
 }
 
 fn solid_distance(s: Solid, p: vec3<f32>) -> f32 {
   if (s.a.w < 0.5) { return length(p - s.a.xyz) - s.b.x; }
+  if (s.a.w > 2.5) { return s.b.x - length(p - s.a.xyz); }  // inverse sphere: solid outside
   if (s.a.w > 1.5) {  // Conservative step size outside the ellipsoid.
     let k = (p - s.a.xyz) / s.b.xyz;
     return (length(k) - 1.0) * min(s.b.x, min(s.b.y, s.b.z));

@@ -298,8 +298,9 @@ void WorldSolver::setSources(std::span<const SmokeSource> sources) {
 void WorldSolver::setSolids(std::span<const gpu::Solid> solids) {
     if (solids.size() > gpu::maxSolids) throw std::invalid_argument("WorldSolver: at most 8 solids");
     for (const gpu::Solid& s : solids) {
-        const float smallest = s.kind < 0.5f ? s.halfExtent.x : std::min({s.halfExtent.x, s.halfExtent.y, s.halfExtent.z});
-        if (!(smallest > 0.0f) || !(s.rounding >= 0.0f) || (s.kind >= 0.5f && s.rounding > smallest))
+        const bool sphere = s.kind < 0.5f || s.kind > 2.5f;
+        const float smallest = sphere ? s.halfExtent.x : std::min({s.halfExtent.x, s.halfExtent.y, s.halfExtent.z});
+        if (!(smallest > 0.0f) || !(s.rounding >= 0.0f) || (!sphere && s.rounding > smallest))
             throw std::invalid_argument("WorldSolver: solid sizes must be positive and the rounding at most the smallest half extent");
     }
     impl_->solids.assign(solids.begin(), solids.end());
