@@ -15,6 +15,7 @@
 //
 // Output in --out DIR: cam<A|B>_<world|hybrid>_f<frame>.png every --png-every frames and
 // froxel_app_summary.txt (GPU time per stage, detail statistics).
+#include "compose.hpp"
 #include "scene.hpp"
 
 #include "camera/history.hpp"
@@ -43,25 +44,17 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <io.h>
+#define isatty _isatty
+#define fileno _fileno
+#else
+#include <unistd.h>
+#endif
+
 using namespace ff;
 
 namespace {
-
-constexpr std::string_view kComposeWgsl = R"WGSL(
-@group(0) @binding(0) var worldDensity: texture_3d<f32>;
-@group(0) @binding(1) var detail: texture_3d<f32>;
-@group(0) @binding(2) var fineDensity: texture_storage_3d<r32float, write>;
-
-@compute @workgroup_size(4, 4, 4)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (any(id >= textureDimensions(fineDensity))) {
-        return;
-    }
-    let cell = vec3<i32>(id);
-    let value = textureLoad(worldDensity, cell, 0).x + textureLoad(detail, cell, 0).x;
-    textureStore(fineDensity, cell, vec4<f32>(max(value, 0.0), 0.0, 0.0, 0.0));
-}
-)WGSL";
 
 struct Options {
     std::string out = "froxel_app_out";
@@ -189,7 +182,7 @@ int main(int argc, char** argv) {
     world::FroxelWorldSampler sampler(*ctx);
     transport::GpuTransport transport(*ctx);
     render::FroxelRenderer renderer(*ctx);
-    const gpu::ComputeProgram compose(*ctx, "compose", kComposeWgsl,
+    const gpu::ComputeProgram compose(*ctx, "compose", app::composeWgsl,
                                       {gpu::BindingKind::Texture3D, gpu::BindingKind::Texture3D,
                                        gpu::BindingKind::StorageTexture3D});
 
@@ -308,6 +301,11 @@ int main(int argc, char** argv) {
     if (FILE* s = std::fopen((base + "froxel_app_summary.txt").c_str(), "w")) {
         std::fputs(text.c_str(), s);
         std::fclose(s);
+    }
+    // Started in a console window (e.g. by double click): keep it open until Enter is pressed.
+    if (isatty(fileno(stdin))) {
+        std::printf("\nPress Enter to close.\n");
+        std::getchar();
     }
     return 0;
 }
