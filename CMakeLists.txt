@@ -25,6 +25,7 @@ add_subdirectory(gpu)
 if(TARGET ff_gpu)
     add_subdirectory(froxel_grid)
     add_subdirectory(turbulence_synthesis)
+    add_subdirectory(detail_transport)
     # app/ only has a README so far; add it once it has its own CMakeLists.txt.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/CMakeLists.txt")
         add_subdirectory(app)
