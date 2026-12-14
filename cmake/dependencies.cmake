@@ -22,4 +22,7 @@ FetchContent_Declare(raylib
     GIT_SHALLOW TRUE
 )
 
-FetchContent_MakeAvailable(glm doctest raylib)
+FetchContent_MakeAvailable(glm doctest)
+if(NOT DEFINED FF_WORLD_BUILD_APPS OR FF_WORLD_BUILD_APPS)
+    FetchContent_MakeAvailable(raylib)
+endif()
