@@ -1,12 +1,12 @@
-// Turbulence synthesis on the GPU (spec 004): one thread per froxel of one camera.
-// Same formulas as the CPU reference ff::detail::TurbulenceSynthesis::velocity (spec 003):
+// Turbulence synthesis on the GPU: one thread per froxel of one camera.
+// Same formulas as the CPU reference ff::detail::TurbulenceSynthesis::velocity:
 //   u(x) = sum_{i=1..layers} curl( A(x) psi_i(x) ) = sum_i A curl(psi_i) + grad(A) x psi_i
 //   psi_i = (a_i / f_i) * (N(f_i x + o_i0), N(f_i x + o_i1), N(f_i x + o_i2))
 //   A(x)  = strength * h * |omega|(x) * ramp(y / d0)        (|omega|: quadratic B-spline, C1)
-// Output per froxel: vec4(u, layers), index i + nx * (j + ny * k) (contracts/froxel-detail-buffer.md).
-// Precision (research R3): f_i is a power of two over h, so f_i * x is exact in f32; it is split into
+// Output per froxel: vec4(u, layers), index i + nx * (j + ny * k).
+// Precision: f_i is a power of two over h, so f_i * x is exact in f32; it is split into
 // an integer lattice cell and a fraction, and the layer offsets come pre-split from the CPU.
-// Obstacles (spec 009): within obstacleFade / f_i of an obstacle, layer i is the central-difference
+// Obstacles: within obstacleFade / f_i of an obstacle, layer i is the central-difference
 // curl of the slip-constrained potential C(A psi_i) (Bridson eq. 5, signed ramp), evaluated with split
 // coordinates (x0 + d); farther away the analytic path above is unchanged. Zero inside obstacles.
 // Froxel geometry: FroxelUniform and froxel_center come from the froxel grid module (W2,
@@ -23,11 +23,11 @@ struct Params {
   world: vec4<f32>,           // origin xyz, w: cell size h
   worldN: vec4<u32>,           // x: n (world grid is n^3)
   synth: vec4<f32>,            // x: strength * h, y: wall distance d0, z: obstacleFade
-  obstacle: vec4<u32>,         // x: number of obstacle shapes (spec 009)
+  obstacle: vec4<u32>,         // x: number of obstacle shapes
   layer: array<LayerData, 8>,  // layer i (1-based) at index i - 1
 }
 
-// Same layout as shaders/curl_noise.wgsl (specs/006-curl-noise-gpu/contracts/gpu-layout.md).
+// Same layout as the curl-noise shader.
 struct ShapeData {
   kind: vec4<u32>,      // x: 1 sphere, 2 box, 3 container, 4 half-space, 5 grid; y: grid index
   position: vec4<f32>,
@@ -38,10 +38,10 @@ struct ShapeData {
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> perm: array<u32>;       // 512 entries (GradientNoise::permutation)
-@group(0) @binding(2) var<storage, read> vort: array<f32>;       // |omega| per world cell, x fastest
+@group(0) @binding(2) var vort: texture_3d<f32>;                 // |omega| per world cell (R32Float, n^3)
 @group(0) @binding(3) var<storage, read> slices: array<vec4<f32>>;  // y: layer count (x, z, w unused)
 @group(0) @binding(4) var<storage, read_write> detail: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> shapes: array<ShapeData>;  // obstacles (spec 009)
+@group(0) @binding(5) var<storage, read> shapes: array<ShapeData>;  // obstacles
 @group(0) @binding(6) var<storage, read> grids: array<f32>;         // distance grids: headers + samples
 
 // ------------------------------------------------------------------ gradient noise (detail/noise.cpp)
@@ -145,7 +145,7 @@ fn vorticity_smooth(x: vec3<f32>) -> vec4<f32> {
         let i = clamp(c.x + di - 1, 0, n - 1);
         let wi = select(select(w2.x, w1.x, di == 1), w0.x, di == 0);
         let gi = select(select(d2.x, d1.x, di == 1), d0.x, di == 0);
-        let f = vort[u32(i + n * (j + n * k))];
+        let f = textureLoad(vort, vec3<i32>(i, j, k), 0).x;
         value += f * wi * wj * wk;
         grad += f * vec3<f32>(gi * wj * wk, wi * gj * wk, wi * wj * gk);
       }
@@ -154,8 +154,8 @@ fn vorticity_smooth(x: vec3<f32>) -> vec4<f32> {
   return vec4<f32>(value, grad / P.world.w);
 }
 
-// ------------------------------------------------------------------ obstacles (spec 009)
-// Shape functions copied from shaders/curl_noise.wgsl (spec 006); keep both in sync.
+// ------------------------------------------------------------------ obstacles
+// Shape functions copied from the curl-noise shader; keep both in sync.
 
 const FAR: f32 = 1e30;
 const NONE: u32 = 0xffffffffu;
@@ -359,10 +359,10 @@ fn detail_velocity(x: vec3<f32>, layers: u32) -> vec3<f32> {
   var dObstacle = FAR;
   if (P.obstacle.x > 0u) {
     dObstacle = query(x, vec3<f32>(0.0)).dist;
-    if (dObstacle < 0.0) { return vec3<f32>(0.0); }  // inside an obstacle (spec 009)
+    if (dObstacle < 0.0) { return vec3<f32>(0.0); }  // inside an obstacle
   }
   let w = vorticity_smooth(x);
-  // wall ramp in t = y / d0: smoothstep, value and slope zero at the wall (spec 003)
+  // wall ramp in t = y / d0: smoothstep, value and slope zero at the wall
   let d0 = P.synth.y;
   let t = x.y / d0;
   var r = 1.0;

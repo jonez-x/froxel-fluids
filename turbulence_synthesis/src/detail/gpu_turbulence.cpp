@@ -55,7 +55,9 @@ struct GpuTurbulence::Impl {
     TurbulenceSynthesis reference;
     const WorldField& world;
     uint32_t obstacleCount = 0;
-    gpu::GpuBuffer perm, vort;
+    gpu::GpuBuffer perm;
+    gpu::FloatVolume ownVorticity;                // uploaded from the WorldField
+    const gpu::FloatVolume* vorticity = nullptr;  // bound texture: own or shared (useVorticity)
     std::unique_ptr<gpu::GpuBuffer> shapes, grids;
     gpu::BindGroupLayout layout;
     gpu::PipelineLayout pipelineLayout;
@@ -64,7 +66,7 @@ struct GpuTurbulence::Impl {
     Impl(const gpu::GpuContext& c, const WorldField& w, DetailSettings s, const Obstacles* obs)
         : ctx(c), settings(s), obstacles(obs), reference(w, s, obs), world(w),
           perm(c, 512 * 4, WGPUBufferUsage_Storage, "turbulence perm"),
-          vort(c, uint64_t(w.size()) * w.size() * w.size() * 4, WGPUBufferUsage_Storage, "turbulence vorticity") {
+          ownVorticity(c, {w.size(), w.size(), w.size()}, "turbulence vorticity") {
         if (s.maxLayers > kMaxLayers) throw std::invalid_argument("GpuTurbulence: maxLayers > 8");
         uint32_t p[512];
         const auto& table = reference.noise().permutation();
@@ -72,9 +74,10 @@ struct GpuTurbulence::Impl {
         perm.write(c, p, sizeof(p));
         const std::vector<double>& vm = w.vorticityMagnitude();
         std::vector<float> v(vm.begin(), vm.end());
-        vort.write(c, v.data(), v.size() * 4);
+        ownVorticity.upload(c, v);
+        vorticity = &ownVorticity;
 
-        // Obstacles in the GPU layout (spec 009); throws for shapes the GPU cannot represent.
+        // Obstacles in the GPU layout; throws for shapes the GPU cannot represent.
         ObstacleGpuData data = obs ? obs->gpuData() : ObstacleGpuData{};
         obstacleCount = uint32_t(data.shapes.size());
         if (data.shapes.empty()) data.shapes.assign(1, ObstacleShapeGpu{});  // bindings need non-empty buffers
@@ -95,9 +98,14 @@ struct GpuTurbulence::Impl {
         md.label = gpu::sv("turbulence");
         gpu::ShaderModule module(wgpuDeviceCreateShaderModule(c.device(), &md));
 
+        WGPUBindGroupLayoutEntry vortEntry{};
+        vortEntry.binding = 2;
+        vortEntry.visibility = WGPUShaderStage_Compute;
+        vortEntry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+        vortEntry.texture.viewDimension = WGPUTextureViewDimension_3D;
         const WGPUBindGroupLayoutEntry entries[7] = {
             bufferEntry(0, WGPUBufferBindingType_Uniform), bufferEntry(1, WGPUBufferBindingType_ReadOnlyStorage),
-            bufferEntry(2, WGPUBufferBindingType_ReadOnlyStorage), bufferEntry(3, WGPUBufferBindingType_ReadOnlyStorage),
+            vortEntry, bufferEntry(3, WGPUBufferBindingType_ReadOnlyStorage),
             bufferEntry(4, WGPUBufferBindingType_Storage), bufferEntry(5, WGPUBufferBindingType_ReadOnlyStorage),
             bufferEntry(6, WGPUBufferBindingType_ReadOnlyStorage)};
         WGPUBindGroupLayoutDescriptor bld{};
@@ -127,6 +135,17 @@ GpuTurbulence::~GpuTurbulence() = default;
 const DetailSettings& GpuTurbulence::settings() const { return impl_->settings; }
 const TurbulenceSynthesis& GpuTurbulence::reference() const { return impl_->reference; }
 
+void GpuTurbulence::useVorticity(const gpu::FloatVolume& vorticity) {
+    const uint32_t n = impl_->world.size();
+    const gpu::Extent3D e = vorticity.size();
+    if (e.x != n || e.y != n || e.z != n)
+        throw std::invalid_argument("GpuTurbulence::useVorticity: texture must be n^3 like the world field");
+    vorticity.validate(impl_->ctx, WGPUTextureUsage_TextureBinding);
+    impl_->vorticity = &vorticity;
+}
+
+void GpuTurbulence::useOwnVorticity() { impl_->vorticity = &impl_->ownVorticity; }
+
 // ---------------------------------------------------------------- FroxelDetail
 
 struct FroxelDetail::Impl {
@@ -152,7 +171,7 @@ void FroxelDetail::synthesize(const GpuTurbulence& t, const camera::Camera& cam,
     const camera::FroxelGrid& g = impl_->grid;
     const WorldField& w = T.world;
 
-    // Slice table: layer count per slice (research R4). Froxel centers come from the W2 uniform.
+    // Slice table: layer count per slice. Froxel centers come from the W2 uniform.
     std::vector<float> sl(size_t(g.nz) * 4, 0.0f);
     int usedLayers = 0;
     for (uint32_t k = 0; k < g.nz; ++k) {
@@ -185,12 +204,14 @@ void FroxelDetail::synthesize(const GpuTurbulence& t, const camera::Camera& cam,
     impl_->params.write(impl_->ctx, &P, sizeof(P));
 
     WGPUBindGroupEntry be[7]{};
-    const gpu::GpuBuffer* bufs[7] = {&impl_->params, &T.perm, &T.vort, &impl_->slices, &impl_->out, T.shapes.get(), T.grids.get()};
+    const gpu::GpuBuffer* bufs[7] = {&impl_->params, &T.perm, nullptr, &impl_->slices, &impl_->out, T.shapes.get(), T.grids.get()};
     for (uint32_t i = 0; i < 7; ++i) {
         be[i].binding = i;
+        if (!bufs[i]) continue;
         be[i].buffer = bufs[i]->get();
         be[i].size = bufs[i]->size();
     }
+    be[2].textureView = T.vorticity->view();
     WGPUBindGroupDescriptor bgd{};
     bgd.layout = T.layout.get();
     bgd.entryCount = 7;
