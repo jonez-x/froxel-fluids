@@ -21,6 +21,7 @@ namespace ff::viewer {
 namespace {
 
 constexpr unsigned cameraCount = 2;
+constexpr glm::vec3 plumeCenter{-0.35f, 0.33f, 0.0f};
 
 struct Resolution {
     uint32_t worldN;
@@ -60,8 +61,9 @@ float initialSmoke(glm::vec3 p) {
     const glm::vec3 warp(glm::simplex(q + 1.7f), glm::simplex(q - 4.1f), glm::simplex(q + 8.6f));
     const glm::vec3 v = p + (0.12f + 0.095f * p.y) * warp;
     const float height = std::max(v.y, 0.0f);
-    const glm::vec2 center(-0.35f + 0.19f * height + 0.14f * height * std::sin(1.45f * height),
-                            0.12f * height * std::sin(1.18f * height));
+    const glm::vec2 base(plumeCenter.x, plumeCenter.z);
+    const glm::vec2 center(base.x + 0.19f * height + 0.14f * height * std::sin(1.45f * height),
+                           base.y + 0.12f * height * std::sin(1.18f * height));
     const glm::vec2 lateral = glm::vec2(v.x, v.z) - center;
     const float radius = 0.39f + 0.17f * height;
     const float core = (1.0f - glm::smoothstep(0.45f, 1.14f, glm::length(lateral) / radius)) *
@@ -72,7 +74,7 @@ float initialSmoke(glm::vec3 p) {
         0.85f * (cap.y + 0.32f * cap.x - 0.22f * cap.z)));
     const float roll = 1.0f - glm::smoothstep(0.21f, 0.79f, ringDistance);
     const float folds = 0.80f + 0.35f * glm::simplex(p * 1.52f) + 0.17f * glm::simplex(p * 3.1f);
-    const float foot = (1.0f - glm::smoothstep(0.31f, 0.72f, glm::length(glm::vec2(p.x + 0.35f, p.z)))) *
+    const float foot = (1.0f - glm::smoothstep(0.31f, 0.72f, glm::distance(glm::vec2(p.x, p.z), base))) *
                        (1.0f - glm::smoothstep(0.05f, 0.52f, p.y));
     return std::max(1.8f * foot, (1.35f * core + 1.05f * roll) * folds);
 }
@@ -86,7 +88,7 @@ std::array<world::SmokeSource, 5> plumeSources(float time) {
         const float x = std::cos(angle), z = std::sin(angle);
         const float pulse = 0.5f + 0.5f * std::sin(phase + 0.95f * i);
         const float radial = 0.35f + 1.55f * pulse;
-        sources[i] = {.center = {-0.35f + 0.34f * x, 0.33f, 0.34f * z}, .radius = 0.70f,
+        sources[i] = {.center = plumeCenter + glm::vec3(0.34f * x, 0.0f, 0.34f * z), .radius = 0.70f,
                       .density = 1.5f + 10.5f * pulse * pulse, .temperature = 2.0f + 5.0f * pulse,
                       .velocity = {radial * x - swirl * z, 1.5f + 2.4f * pulse, radial * z + swirl * x},
                       .setsVelocity = true};
@@ -118,23 +120,25 @@ std::vector<gpu::Solid> obstacleSet(float t) {
 }
 
 constexpr float leftHorizontalRadius = 10.5f;
-constexpr float leftTargetHeight = 4.55f;
-constexpr float leftEyeHeight = 3.50f;
+constexpr float leftEyeHeight = 2.85f;
 
-camera::Camera plumeCamera(float angle, float radius, float height, float pitch) {
-    return {.position = {0.22f + radius * std::sin(angle), height, radius * std::cos(angle)},
-            .yaw = -angle, .pitch = pitch, .fovY = glm::radians(54.0f), .zNear = 4.6f, .zFar = 17.0f};
+camera::Camera plumeCamera(float angle, float radius, float height, float zoom, float sourceY = 0.60f) {
+    const float tanHalfFov = std::tan(glm::radians(28.0f)) / zoom;
+    const float offset = (2.0f * sourceY - 1.0f) / std::max(zoom, 1.0f);
+    const float pitch = std::atan2(plumeCenter.y - height, radius) + std::atan(offset * tanHalfFov);
+    return {.position = {plumeCenter.x + radius * std::sin(angle), height, plumeCenter.z + radius * std::cos(angle)},
+            .yaw = -angle, .pitch = pitch, .fovY = 2.0f * std::atan(tanHalfFov), .zNear = 4.6f, .zFar = 17.0f};
 }
 
 struct LeftOrbit {
     double azimuth, elevation;
     static double radius() {
-        return std::hypot(double(leftHorizontalRadius), double(leftEyeHeight - leftTargetHeight));
+        return std::hypot(double(leftHorizontalRadius), double(leftEyeHeight - plumeCenter.y));
     }
 
-    camera::Camera camera() const {
+    camera::Camera camera(float zoom) const {
         return plumeCamera(float(azimuth), float(radius() * std::cos(elevation)),
-                           leftTargetHeight + float(radius() * std::sin(elevation)), -float(elevation));
+                           plumeCenter.y + float(radius() * std::sin(elevation)), zoom);
     }
 };
 
@@ -213,7 +217,7 @@ struct Simulation::Impl {
             preparePlume(uniform->world);
         }
         turbulence.useVorticity(world.volumes().vorticity);
-        views[1].camera = plumeCamera(-1.85f, 11.0f, 7.85f, std::atan2(4.95f - 7.85f, 11.0f));
+        views[1].camera = plumeCamera(-1.85f, 12.5f, 6.0f, 1.0f, 0.70f);
         updateViews();
     }
 
@@ -229,11 +233,8 @@ struct Simulation::Impl {
 
     void updateViews(bool leftCameraOnly = false) {
         auto& left = views[0].camera;
-        left = manualOrbit ? manualOrbit->camera()
-                           : plumeCamera(automaticAzimuth(), leftHorizontalRadius, leftEyeHeight,
-                                         std::atan2(leftTargetHeight - leftEyeHeight, leftHorizontalRadius));
-        if (zoom != 1.0f)
-            left.fovY = 2.0f * std::atan(std::tan(left.fovY * 0.5f) / zoom);
+        left = manualOrbit ? manualOrbit->camera(zoom)
+                           : plumeCamera(automaticAzimuth(), leftHorizontalRadius, leftEyeHeight, zoom);
         auto active = std::span{views}.first(leftCameraOnly ? 1u : cameraCount);
         gpu::submit(ctx, "sample camera grids", [&](WGPUCommandEncoder encoder) {
             std::array<gpu::FroxelDensityJob, cameraCount> uniformJobs;
@@ -322,9 +323,9 @@ bool Simulation::orbitLeft(float deltaAzimuth, float deltaElevation) {
     const double turn = 2.0 * std::numbers::pi;
     const auto current = impl_->manualOrbit.value_or(LeftOrbit{
         std::remainder(double(impl_->automaticAzimuth()), turn),
-        std::atan2(double(leftEyeHeight - leftTargetHeight), double(leftHorizontalRadius))});
+        std::atan2(double(leftEyeHeight - plumeCenter.y), double(leftHorizontalRadius))});
     const double minHeight = impl_->obstacles ? 1.8 : 0.25;
-    const double minElevation = std::asin((minHeight - leftTargetHeight) / LeftOrbit::radius());
+    const double minElevation = std::asin((minHeight - plumeCenter.y) / LeftOrbit::radius());
     const LeftOrbit next{std::remainder(current.azimuth + deltaAzimuth, turn),
                          std::clamp(current.elevation + deltaElevation, minElevation, std::numbers::pi * 0.45)};
     if (next.azimuth == current.azimuth && next.elevation == current.elevation) return false;
