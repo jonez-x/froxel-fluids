@@ -1,6 +1,5 @@
-// Turbulence synthesis on the GPU (spec 004, contracts/gpu-detail-api.md): fills the per-camera
-// froxel detail buffer (contracts/froxel-detail-buffer.md) with shaders/turbulence.wgsl.
-// Library ff_detail_gpu; the CPU reference (spec 003) is the test oracle.
+// Turbulence synthesis on the GPU: fills the per-camera froxel detail buffer with shaders/turbulence.wgsl.
+// Library ff_detail_gpu; the CPU reference is the test oracle.
 #pragma once
 
 #include "froxel_link/froxel_link.hpp"
@@ -10,6 +9,7 @@
 #include "detail/world_field.hpp"
 #include "gpu/buffer.hpp"
 #include "gpu/context.hpp"
+#include "gpu/float_volume.hpp"
 #include "gpu/timer.hpp"
 
 #include <memory>
@@ -17,8 +17,8 @@
 namespace ff::detail {
 
 // One per world field and settings (rule, strength, seed, maxLayers). Uploads |omega| (f32, n^3) and
-// the noise permutation once; shared by all cameras. Reads the world, never writes it (constitution III).
-// Obstacles (spec 009): any detail::Obstacles with a GPU form (Obstacles::gpuData), uploaded once; may be null.
+// the noise permutation once; shared by all cameras. Reads the world, never writes it.
+// Obstacles: any detail::Obstacles with a GPU form (Obstacles::gpuData), uploaded once; may be null.
 // Throws std::invalid_argument for moving or Custom shapes. obstacles must outlive the object.
 class GpuTurbulence {
 public:
@@ -30,6 +30,12 @@ public:
 
     const DetailSettings& settings() const;
     const TurbulenceSynthesis& reference() const;  // the CPU synthesis with the same settings
+
+    // Read |omega| from this texture (R32Float, n^3 cells like the world field, e.g. the world solver's
+    // vorticity) instead of the one uploaded from the WorldField. The texture must outlive its use.
+    // The CPU reference() keeps using the WorldField.
+    void useVorticity(const gpu::FloatVolume& vorticity);
+    void useOwnVorticity();
 
     struct Impl;
     const Impl& impl() const { return *impl_; }
